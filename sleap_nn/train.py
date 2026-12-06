@@ -517,7 +517,8 @@ def run_training(
             `ModelTrainer.train`.
     """
     sleap_nn._use_training_rank(
-        OmegaConf.select(config, "trainer_config.trainer_devices", default=None)
+        OmegaConf.select(config, "trainer_config.trainer_devices", default=None),
+        OmegaConf.select(config, "trainer_config.trainer_num_nodes", default=1),
     )
     if dry_run and _is_volume_config(config):
         raise NotImplementedError(

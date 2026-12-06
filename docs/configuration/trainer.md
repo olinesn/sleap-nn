@@ -223,7 +223,31 @@ trainer_config:
   trainer_devices: auto         # Number of devices
   trainer_device_indices: null  # Specific GPUs [0, 2]
   trainer_strategy: auto        # auto, ddp, fsdp
+  trainer_num_nodes: 1          # Machines; trainer_devices processes on each
 ```
+
+### Workers that sync rarely (local SGD, DiLoCo)
+
+An ordinary multi-GPU run all-reduces every gradient on every step, so its GPUs
+need a fast link. With `outer_sync.method` set, each process instead trains its
+own copy of the model on its own share of the data, and every `sync_every`
+optimizer steps the processes average their weights over a Gloo process group,
+on CPU copies (Gloo also connects GPUs of different vendors):
+
+```yaml
+trainer_config:
+  trainer_devices: 2
+  trainer_num_nodes: 2      # 4 processes: under Slurm, srun --ntasks-per-node=2
+  outer_sync:
+    method: diloco          # local_sgd: take the average; diloco: outer Nesterov step
+    sync_every: 250         # optimizer steps between syncs
+    outer_lr: 0.7           # diloco only
+    outer_momentum: 0.9     # diloco only
+```
+
+As in any multi-GPU run, `train_steps_per_epoch` is split among the processes.
+The last step always syncs, so the final checkpoint holds the averaged model;
+`outer_sync_stats.json` in the run folder records the syncs and bytes sent.
 
 ---
 
@@ -382,6 +406,8 @@ trainer_config:
 | `trainer_devices` | int/str | `null` | Number of devices or `auto` |
 | `trainer_device_indices` | list | `null` | Specific device indices (e.g., `[0, 2]`) |
 | `trainer_strategy` | str | `auto` | Strategy: `auto`, `ddp`, `fsdp` |
+| `trainer_num_nodes` | int | `1` | Machines the run spans, each with `trainer_devices` processes |
+| `outer_sync.method` | str | `null` | `local_sgd` or `diloco`: average weights every `outer_sync.sync_every` steps instead of all-reducing gradients |
 | `profiler` | str | `null` | Lightning profiler: `simple`, `advanced`, `pytorch` or `passthrough` |
 | `enable_progress_bar` | bool | `true` | Show training progress |
 | `min_train_steps_per_epoch` | int | `200` | Minimum batches per epoch (for `embedding`, P×K batches) |
