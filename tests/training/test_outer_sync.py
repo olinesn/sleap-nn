@@ -124,20 +124,31 @@ def _worker_diloco(rank, port, out_dir, lr, momentum):
         [b for b in net.buffers() if b.is_floating_point()],
     )
     start = _flat_params(net).clone()
-    locals_, after = [], []
-    for offsets in ([0.2, 0.6], [-0.4, 0.0]):
+    locals_, after, kept = [], [], []
+    for k, offsets in enumerate(([0.2, 0.6], [-0.4, 0.0])):
         with torch.no_grad():
             for p in net.parameters():
                 p.add_(offsets[rank])
             net.bn.running_mean.fill_(offsets[rank])
         locals_.append(_flat_params(net).clone())
-        cb._sync()
+        cb._sync(last=k == 1)  # the second sync is the run's last
         after.append(_flat_params(net).clone())
+        kept.append(cb.final_plain_average is not None)
+    # The plain average kept at the last sync, swapped in and out of the model.
+    outer = cb.model_flat()
+    cb.load_flat(cb.final_plain_average)
+    plain = _flat_params(net).clone()
+    plain_running_mean = net.bn.running_mean.clone()
+    cb.load_flat(outer)
     torch.save(
         {
             "start": start,
             "locals": locals_,
             "after": after,
+            "kept": kept,
+            "plain": plain,
+            "plain_running_mean": plain_running_mean,
+            "restored": _flat_params(net).clone(),
             "running_mean": net.bn.running_mean.clone(),
             "stats": cb.stats,
         },
@@ -163,6 +174,18 @@ def test_diloco_takes_an_outer_nesterov_step(tmp_path):
     # Buffers take the plain average, with no outer step.
     assert torch.allclose(r0["running_mean"], torch.full((2,), (-0.4 + 0.0) / 2))
     assert r0["stats"]["history"][0]["pseudo_grad_rms"] > 0
+
+
+def test_diloco_keeps_the_plain_average_of_its_last_sync(tmp_path):
+    """Only the last sync keeps the workers' plain average, and it swaps in and out."""
+    r0, r1 = _run(_worker_diloco, tmp_path, 0.7, 0.9)
+    assert r0["kept"] == [False, True]
+    plain = (r0["locals"][1] + r1["locals"][1]) / 2
+    for r in (r0, r1):
+        assert torch.allclose(r["plain"], plain, atol=1e-6)
+        assert not torch.allclose(r["plain"], r["after"][1])  # the outer step moved it
+        assert torch.equal(r["restored"], r["after"][1])
+        assert torch.allclose(r["plain_running_mean"], torch.full((2,), -0.2))
 
 
 # --- no gradient crosses the process group -------------------------------------------------

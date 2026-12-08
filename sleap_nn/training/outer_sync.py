@@ -125,6 +125,10 @@ class OuterSyncCallback(Callback):
         self._outer_opt: Optional[torch.optim.Optimizer] = None
         self._steps = 0
         self._since_sync = 0
+        # DiLoCo's last sync: the workers' plain average before the outer step (local
+        # SGD's model ends on it anyway). The outer step moves the final weights by
+        # momentum gathered over the run, so both are worth scoring.
+        self.final_plain_average: Optional[torch.Tensor] = None
         self.stats = {
             "method": method,
             "sync_every": self.sync_every,
@@ -235,16 +239,26 @@ class OuterSyncCallback(Callback):
                 self._flat[offset : offset + n].copy_(t.detach().reshape(-1))
                 offset += n
 
-    def _unpack(self):
-        """Copy the flat CPU buffer back into the model."""
+    def _unpack(self, flat: Optional[torch.Tensor] = None):
+        """Copy the flat CPU buffer (or ``flat``, laid out the same) into the model."""
+        flat = self._flat if flat is None else flat
         offset = 0
         with torch.no_grad():
             for t in self._tensors:
                 n = t.numel()
-                t.copy_(self._flat[offset : offset + n].view_as(t))
+                t.copy_(flat[offset : offset + n].view_as(t))
                 offset += n
 
-    def _sync(self, trainer=None):
+    def model_flat(self) -> torch.Tensor:
+        """A copy of the model's averaged tensors, laid out as the sync buffer."""
+        self._pack()
+        return self._flat.clone()
+
+    def load_flat(self, flat: torch.Tensor):
+        """Put ``flat`` (from ``model_flat`` or ``final_plain_average``) into the model."""
+        self._unpack(flat)
+
+    def _sync(self, trainer=None, last: bool = False):
         """Average every worker's tensors (collective: every rank calls it)."""
         start = time.perf_counter()
         self._pack()
@@ -263,6 +277,8 @@ class OuterSyncCallback(Callback):
         del local
 
         record = {"step": self._steps, "drift_rms": drift_rms}
+        if self.method == "diloco" and last:
+            self.final_plain_average = self._flat.clone()
         if self.method == "diloco":
             with torch.no_grad():
                 pseudo_grad = self._global.data - avg
@@ -308,10 +324,9 @@ class OuterSyncCallback(Callback):
             return
         self._steps += 1
         self._since_sync += 1
-        if self._since_sync >= self.sync_every or self._is_last_step(
-            trainer, batch_idx
-        ):
-            self._sync(trainer)
+        last = self._is_last_step(trainer, batch_idx)
+        if self._since_sync >= self.sync_every or last:
+            self._sync(trainer, last=last)
 
     def on_train_end(self, trainer, pl_module):
         """Sync any steps a stopped run left, then write the statistics."""
