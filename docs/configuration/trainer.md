@@ -226,6 +226,11 @@ trainer_config:
   trainer_num_nodes: 1          # Machines; trainer_devices processes on each
 ```
 
+!!! note "Several processes on Windows"
+    On Windows, a run with more than one process needs PyTorch 2.11 or newer. PyTorch's
+    Windows builds from 2.8 to 2.10 can't start one: it stops with `unsupported gloo
+    device` ([pytorch#150381](https://github.com/pytorch/pytorch/issues/150381)).
+
 !!! warning "Several machines and images cached on disk"
     With `trainer_num_nodes` above 1, images cached on disk must be on storage that
     every machine sees. Only the first process of the run writes them, to

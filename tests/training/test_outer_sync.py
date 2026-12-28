@@ -8,6 +8,7 @@ holds afterwards against the same arithmetic done by hand.
 import json
 import os
 import socket
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -15,12 +16,24 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 from omegaconf import OmegaConf
+from packaging.version import Version
 from torch import nn
 
 from sleap_nn.config.trainer_config import OuterSyncConfig, TrainerConfig
 from sleap_nn.training.outer_sync import OuterSyncCallback, local_gradients_hook
 
 WORLD = 2
+
+# PyTorch's Windows builds from 2.8 to 2.10 lack Gloo's network layer, so the workers stop
+# in ``init_process_group``, before any code under test. Strict: once a PyTorch with a
+# working Gloo is mistaken for one of these, the tests fail for passing.
+starts_workers = pytest.mark.xfail(
+    sys.platform == "win32"
+    and (2, 8) <= Version(torch.__version__).release[:2] <= (2, 10),
+    reason="no Gloo in this PyTorch on Windows (pytorch/pytorch#150381; works from 2.11)",
+    raises=mp.ProcessRaisedException,
+    strict=True,
+)
 
 
 def _free_port() -> int:
@@ -95,6 +108,7 @@ def _worker_local_sgd(rank, port, out_dir):
     dist.destroy_process_group()
 
 
+@starts_workers
 def test_local_sgd_takes_the_average(tmp_path):
     """Every worker ends with the mean of the weights and buffers they held."""
     r0, r1 = _run(_worker_local_sgd, tmp_path)
@@ -159,6 +173,7 @@ def _worker_diloco(rank, port, out_dir, lr, momentum):
     dist.destroy_process_group()
 
 
+@starts_workers
 def test_diloco_takes_an_outer_nesterov_step(tmp_path):
     """The averaged change is a pseudo-gradient for Nesterov SGD on the synced weights."""
     lr, mu = 0.7, 0.9
@@ -178,6 +193,7 @@ def test_diloco_takes_an_outer_nesterov_step(tmp_path):
     assert r0["stats"]["history"][0]["pseudo_grad_rms"] > 0
 
 
+@starts_workers
 def test_diloco_keeps_the_plain_average_of_its_last_sync(tmp_path):
     """Only the last sync keeps the workers' plain average, and it swaps in and out."""
     r0, r1 = _run(_worker_diloco, tmp_path, 0.7, 0.9)
@@ -205,6 +221,7 @@ def _worker_hook(rank, port, out_dir):
     dist.destroy_process_group()
 
 
+@starts_workers
 def test_local_gradients_hook_keeps_each_workers_gradient(tmp_path):
     """Under DDP with the hook, each worker's gradient is its own, not the mean."""
     r0, r1 = _run(_worker_hook, tmp_path)
@@ -294,6 +311,7 @@ def _worker_lightning(rank, port, out_dir, method, sync_every, steps):
     )
 
 
+@starts_workers
 @pytest.mark.parametrize("method", ["local_sgd", "diloco"])
 def test_lightning_run_trains_apart_and_ends_averaged(tmp_path, method):
     """Workers train apart between syncs, sync every H steps and at the end."""
@@ -364,6 +382,7 @@ def _worker_checkpoints(rank, port, out_dir, sync_every):
     )
 
 
+@starts_workers
 @pytest.mark.parametrize("sync_every, on_a_sync", [(2, True), (3, False)])
 def test_checkpoints_hold_the_average_only_when_epochs_end_on_a_sync(
     tmp_path, sync_every, on_a_sync
