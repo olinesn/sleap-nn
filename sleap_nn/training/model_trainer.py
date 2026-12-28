@@ -93,6 +93,10 @@ from sleap_nn.config_generator.architecture_estimates import (
     compute_suggested_tile_overlap,
 )
 from sleap_nn.training.utils import get_gpu_memory
+from sleap_nn.training.outer_sync import (
+    OuterSyncCallback,
+    make_outer_sync_strategy,
+)
 from sleap_nn.config.training_job_config import verify_training_cfg
 from sleap_nn.training.callbacks import (
     ProgressReporterZMQ,
@@ -310,6 +314,13 @@ class ModelTrainer:
             else:
                 trainer_devices = 1
         return trainer_devices
+
+    def _get_trainer_num_nodes(self) -> int:
+        """Machines the run spans, each with ``trainer_devices`` processes."""
+        return (
+            OmegaConf.select(self.config, "trainer_config.trainer_num_nodes", default=1)
+            or 1
+        )
 
     # Model types whose training targets are segmentation masks (``lf.masks``)
     # rather than keypoint instances. Mask-only labels — no pose skeleton at all —
@@ -1827,7 +1838,9 @@ class ModelTrainer:
                 self.config.data_config.data_pipeline_fw
                 == "torch_dataset_cache_img_disk"
             )
-            num_devices = self._get_trainer_devices()
+            # Over every node: with one device on each of two machines, each process
+            # still makes its own timestamp.
+            num_devices = self._get_trainer_devices() * self._get_trainer_num_nodes()
 
             if is_disk_caching and num_devices > 1:
                 raise ValueError(
@@ -2351,11 +2364,11 @@ class ModelTrainer:
                     or original_run_name == ""
                     or original_run_name == "None"
                 )
-                if run_name_was_auto and self.trainer.num_devices > 1:
+                if run_name_was_auto and self.trainer.world_size > 1:
                     raise ValueError(
                         f"Memory caching failed and disk caching fallback requires an "
                         f"explicit `run_name` for multi-GPU training.\n\n"
-                        f"Detected {self.trainer.num_devices} device(s) with insufficient "
+                        f"Detected {self.trainer.world_size} device(s) with insufficient "
                         f"memory for in-memory caching.\n"
                         f"Without an explicit run_name, each GPU worker generates a different "
                         f"timestamp-based directory, causing cache synchronization failures.\n\n"
@@ -3021,7 +3034,10 @@ class ModelTrainer:
         sleap_nn._use_training_rank(
             OmegaConf.select(
                 self.config, "trainer_config.trainer_devices", default=None
-            )
+            ),
+            OmegaConf.select(
+                self.config, "trainer_config.trainer_num_nodes", default=1
+            ),
         )
         if not dry_run:
             return self._train(dry_run=False)
@@ -3205,6 +3221,39 @@ class ModelTrainer:
         strategy = OmegaConf.select(
             self.config, "trainer_config.trainer_strategy", default="auto"
         )
+        num_nodes = self._get_trainer_num_nodes()
+        # Workers that average their weights every `sync_every` steps instead of
+        # all-reducing gradients every step (see `sleap_nn.training.outer_sync`).
+        outer_method = OmegaConf.select(
+            self.config, "trainer_config.outer_sync.method", default=None
+        )
+        if outer_method is not None:
+            if strategy not in ("auto", "ddp"):
+                logger.warning(
+                    f"trainer_strategy={strategy!r} is replaced by outer_sync's DDP "
+                    "strategy (no gradient all-reduce)."
+                )
+            strategy = make_outer_sync_strategy()
+            sync_cfg = self.config.trainer_config.outer_sync
+            callbacks.insert(
+                0,
+                OuterSyncCallback(
+                    method=outer_method,
+                    sync_every=sync_cfg.sync_every,
+                    outer_lr=sync_cfg.outer_lr,
+                    outer_momentum=sync_cfg.outer_momentum,
+                    nesterov=sync_cfg.nesterov,
+                    backend=sync_cfg.backend,
+                    run_dir=(
+                        None
+                        if dry_run
+                        else (
+                            Path(self.config.trainer_config.ckpt_dir)
+                            / self.config.trainer_config.run_name
+                        ).as_posix()
+                    ),
+                ),
+            )
         # set up profilers
         cfg_profiler = self.config.trainer_config.profiler
         profiler = None
@@ -3262,6 +3311,7 @@ class ModelTrainer:
             logger=loggers,
             enable_checkpointing=self.config.trainer_config.save_ckpt and not dry_run,
             devices=devices,
+            num_nodes=num_nodes,
             max_epochs=self.config.trainer_config.max_epochs,
             accelerator=self.config.trainer_config.trainer_accelerator,
             enable_progress_bar=self.config.trainer_config.enable_progress_bar,
@@ -3340,7 +3390,10 @@ class ModelTrainer:
             batch_size=self.config.trainer_config.val_data_loader.batch_size,
         )
 
-        logger.info(f"Training on {self.trainer.num_devices} device(s)")
+        logger.info(
+            f"Training on {self.trainer.num_devices} device(s) x "
+            f"{self.trainer.num_nodes} node(s)"
+        )
         logger.info(f"Training on {self.trainer.strategy.root_device} accelerator")
 
         # initialize the lightning model.
@@ -3367,7 +3420,9 @@ class ModelTrainer:
             rank=self.trainer.global_rank,
             train_steps_per_epoch=self.config.trainer_config.train_steps_per_epoch,
             val_steps_per_epoch=val_steps_per_epoch,
-            trainer_devices=self.trainer.num_devices,
+            # Every process of the run, on every node: the data shards and the
+            # steps per epoch are split world_size ways (num_devices is per node).
+            trainer_devices=self.trainer.world_size,
         )
 
         if dry_run:

@@ -741,7 +741,8 @@ def train(
         )
         # Now that the config is known: a run on one device is its own main process.
         _use_training_rank(
-            OmegaConf.select(cfg, "trainer_config.trainer_devices", default=None)
+            OmegaConf.select(cfg, "trainer_config.trainer_devices", default=None),
+            OmegaConf.select(cfg, "trainer_config.trainer_num_nodes", default=1),
         )
         # Logged here, not in `_adjust_train_config`: every route below composes
         # the config again.

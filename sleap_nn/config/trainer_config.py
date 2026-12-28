@@ -325,6 +325,46 @@ class EvalConfig:
 
 
 @define
+class OuterSyncConfig:
+    """Workers that average their weights every few hundred steps (local SGD, DiLoCo).
+
+    With ``method`` set, a multi-process run (``trainer_devices`` x
+    ``trainer_num_nodes`` processes) no longer all-reduces gradients every step.
+    Each process trains its own copy of the model on its own share of the data,
+    and every ``sync_every`` of its optimizer steps the processes average their
+    weights (and BatchNorm statistics) over a ``backend`` process group, on CPU
+    copies. See ``sleap_nn.training.outer_sync``.
+
+    Attributes:
+        method: (str) ``"local_sgd"``: every worker takes the average.
+            ``"diloco"``: the average's change since the last sync is a
+            pseudo-gradient for an outer Nesterov SGD step (Douillard et al. 2023,
+            the same update as torchft's ``DiLoCo``). ``None`` turns it off.
+            *Default*: `None`.
+        sync_every: (int) Optimizer steps each worker takes between syncs (H).
+            *Default*: `250`.
+        outer_lr: (float) DiLoCo's outer learning rate. *Default*: `0.7`.
+        outer_momentum: (float) DiLoCo's outer momentum. *Default*: `0.5`, not the 0.9
+            published for language models: with 0.9 and 0.8 a centered-instance UNet did not
+            train (its loss blew up in the first epoch), with 0.5 it did.
+        nesterov: (bool) Nesterov momentum for DiLoCo's outer step. *Default*: `True`.
+        backend: (str) ``torch.distributed`` backend of the averaging group. The
+            default ``"gloo"`` averages CPU copies, so it also works between GPUs
+            of different vendors. *Default*: `"gloo"`.
+    """
+
+    method: Optional[str] = field(
+        default=None,
+        validator=validators.optional(validators.in_(["local_sgd", "diloco"])),
+    )
+    sync_every: int = field(default=250, validator=validators.ge(1))
+    outer_lr: float = field(default=0.7, validator=validators.gt(0))
+    outer_momentum: float = field(default=0.5, validator=validators.ge(0))
+    nesterov: bool = True
+    backend: str = "gloo"
+
+
+@define
 class HardKeypointMiningConfig:
     """Configuration for online hard keypoint mining.
 
@@ -376,6 +416,8 @@ class TrainerConfig:
         trainer_accelerator: (str) One of the ("cpu", "gpu", "mps", "auto"). "auto" recognises the machine the model is running on and chooses the appropriate accelerator for the Trainer to be connected to. *Default*: `"auto"`.
         profiler: (str) Profiler for pytorch Trainer. One of ["advanced", "passthrough", "pytorch", "simple"]. *Default*: `None`.
         trainer_strategy: (str) Training strategy, one of ["auto", "ddp", "fsdp", "ddp_find_unused_parameters_false", "ddp_find_unused_parameters_true", ...]. This supports any training strategy that is supported by `lightning.Trainer`. *Default*: `"auto"`.
+        trainer_num_nodes: (int) Number of machines the run spans, each running `trainer_devices` processes (`lightning.Trainer`'s `num_nodes`; under Slurm, one `srun` task per device). *Default*: `1`.
+        outer_sync: Rare weight averaging between the run's processes instead of a gradient all-reduce every step (`OuterSyncConfig`). Off unless `outer_sync.method` is set.
         enable_progress_bar: (bool) When True, enables printing the logs during training. *Default*: `True`.
         min_train_steps_per_epoch: (int) Minimum number of iterations in a single epoch. (Useful if model is trained with very few data points). Refer limit_train_batches parameter of Torch Trainer. For ``embedding``, one iteration is a P x K batch (``objective.sampler``), not ``train_data_loader.batch_size`` samples. *Default*: `200`.
         train_steps_per_epoch: (int) Number of minibatches (steps) to train for in an epoch. If set to `None`, this is set to the number of batches in the training data (for ``embedding``, the number of P x K batches that covers it once) or `min_train_steps_per_epoch`, whichever is largest. *Default*: `None`. **Note**: In a multi-gpu training setup, the effective steps during training would be the `trainer_steps_per_epoch` / `trainer_devices`.
@@ -408,6 +450,8 @@ class TrainerConfig:
     trainer_accelerator: str = "auto"
     profiler: Optional[str] = None
     trainer_strategy: str = "auto"
+    trainer_num_nodes: int = field(default=1, validator=validators.ge(1))
+    outer_sync: OuterSyncConfig = field(factory=OuterSyncConfig)
     enable_progress_bar: bool = True
     min_train_steps_per_epoch: int = 200
     train_steps_per_epoch: Optional[int] = None

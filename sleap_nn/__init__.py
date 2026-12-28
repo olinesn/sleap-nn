@@ -50,14 +50,15 @@ _LOG_RANK = int(os.environ.get("LOCAL_RANK", -1))
 _RANK_COPIES = ("sleap_nn.training.model_trainer", "sleap_nn.training.callbacks")
 
 
-def _use_training_rank(trainer_devices=None) -> None:
+def _use_training_rank(trainer_devices=None, num_nodes=1) -> None:
     """Set the rank training uses for its logs and the run folder's files.
 
     Called at the start of training (``sleap-nn train``, ``run_training``,
     ``ModelTrainer.train``) with the config's ``trainer_config.trainer_devices``.
     Re-reads the environment, so it also sees a rank set after import.
 
-    - ``trainer_devices`` set to 1: this process trains on its own, whatever rank
+    - ``trainer_devices`` set to 1 on one node (``num_nodes``, the config's
+      ``trainer_config.trainer_num_nodes``, is 1): this process trains on its own, whatever rank
       its launcher gave it, so it is the main process: rank -1 for the logs and for
       the run folder's files. This covers several independent trainings started
       as the tasks of one ``srun`` (for example ``srun -n 2`` running a wrapper that
@@ -70,7 +71,11 @@ def _use_training_rank(trainer_devices=None) -> None:
     ERROR messages print on every rank either way.
     """
     global RANK, _LOG_RANK
-    if trainer_devices == 1 and not isinstance(trainer_devices, bool):
+    if (
+        trainer_devices == 1
+        and not isinstance(trainer_devices, bool)
+        and (num_nodes is None or num_nodes == 1)
+    ):
         RANK = _LOG_RANK = -1
         for name in _RANK_COPIES:
             module = sys.modules.get(name)

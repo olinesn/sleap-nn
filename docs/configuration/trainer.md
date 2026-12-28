@@ -223,7 +223,57 @@ trainer_config:
   trainer_devices: auto         # Number of devices
   trainer_device_indices: null  # Specific GPUs [0, 2]
   trainer_strategy: auto        # auto, ddp, fsdp
+  trainer_num_nodes: 1          # Machines; trainer_devices processes on each
 ```
+
+!!! note "Several processes on Windows"
+    On Windows, a run with more than one process needs PyTorch 2.11 or newer. PyTorch's
+    Windows builds from 2.8 to 2.10 can't start one: it stops with `unsupported gloo
+    device` ([pytorch#150381](https://github.com/pytorch/pytorch/issues/150381)).
+
+!!! warning "Several machines and images cached on disk"
+    With `trainer_num_nodes` above 1, images cached on disk must be on storage that
+    every machine sees. Only the first process of the run writes them, to
+    `cache_img_path` or, without one, the run folder, so a machine with only its own
+    disk finds none. Caching in memory falls back to disk when memory is short, so set
+    `ckpt_dir` or `cache_img_path` on shared storage for those runs too.
+
+### Workers that sync rarely (local SGD, DiLoCo)
+
+An ordinary multi-GPU run all-reduces every gradient on every step, so its GPUs
+need a fast link. With `outer_sync.method` set, each process instead trains its
+own copy of the model on its own share of the data, and every `sync_every`
+optimizer steps the processes average their weights over a Gloo process group,
+on CPU copies (Gloo also connects GPUs of different vendors):
+
+```yaml
+trainer_config:
+  trainer_devices: 2
+  trainer_num_nodes: 2      # 4 processes: under Slurm, srun --ntasks-per-node=2
+  outer_sync:
+    method: diloco          # local_sgd: take the average; diloco: outer Nesterov step
+    sync_every: 250         # optimizer steps between syncs
+    outer_lr: 0.7           # diloco only
+    outer_momentum: 0.5     # diloco only
+```
+
+`outer_momentum` defaults to 0.5, not the 0.9 published for language models. On a
+centered-instance UNet with 2 workers and `sync_every: 250`, 0.9 and 0.8 did not
+train (the loss blew up in the first epoch), and 0.5 trained about as well as
+`local_sgd`.
+
+As in any multi-GPU run, `train_steps_per_epoch` is split among the processes.
+`outer_sync_stats.json` in the run folder records the syncs and bytes sent.
+
+!!! warning "Let every epoch end on a sync"
+    Checkpoints are written at the end of an epoch, by the first process. They hold
+    the averaged model only if that process has just synced, so make
+    `train_steps_per_epoch` a multiple of `sync_every` x the number of processes
+    (above: 250 x 4 = 1000). Otherwise `best.ckpt`, the file inference loads, holds
+    the first process's own weights, and training starts with a warning. The last step
+    of the last epoch always syncs, so `last.ckpt` (`model_ckpt.save_last: true`) of a
+    finished run holds the average either way. A run that early stopping ends between
+    syncs saves its average as `outer_synced.ckpt`.
 
 ---
 
@@ -382,6 +432,8 @@ trainer_config:
 | `trainer_devices` | int/str | `null` | Number of devices or `auto` |
 | `trainer_device_indices` | list | `null` | Specific device indices (e.g., `[0, 2]`) |
 | `trainer_strategy` | str | `auto` | Strategy: `auto`, `ddp`, `fsdp` |
+| `trainer_num_nodes` | int | `1` | Machines the run spans, each with `trainer_devices` processes |
+| `outer_sync.method` | str | `null` | `local_sgd` or `diloco`: average weights every `outer_sync.sync_every` steps instead of all-reducing gradients |
 | `profiler` | str | `null` | Lightning profiler: `simple`, `advanced`, `pytorch` or `passthrough` |
 | `enable_progress_bar` | bool | `true` | Show training progress |
 | `min_train_steps_per_epoch` | int | `200` | Minimum batches per epoch (for `embedding`, P×K batches) |
