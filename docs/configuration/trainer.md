@@ -251,8 +251,17 @@ train (the loss blew up in the first epoch), and 0.5 trained about as well as
 `local_sgd`.
 
 As in any multi-GPU run, `train_steps_per_epoch` is split among the processes.
-The last step always syncs, so the final checkpoint holds the averaged model;
 `outer_sync_stats.json` in the run folder records the syncs and bytes sent.
+
+!!! warning "Let every epoch end on a sync"
+    Checkpoints are written at the end of an epoch, by the first process. They hold
+    the averaged model only if that process has just synced, so make
+    `train_steps_per_epoch` a multiple of `sync_every` x the number of processes
+    (above: 250 x 4 = 1000). Otherwise `best.ckpt`, the file inference loads, holds
+    the first process's own weights, and training starts with a warning. The last step
+    of the last epoch always syncs, so `last.ckpt` (`model_ckpt.save_last: true`) of a
+    finished run holds the average either way. A run that early stopping ends between
+    syncs saves its average as `outer_synced.ckpt`.
 
 ---
 

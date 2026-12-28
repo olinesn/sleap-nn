@@ -232,6 +232,9 @@ class _TinyModule:
                 (x,) = batch
                 return (self.fc(x) - 1.0).pow(2).mean()
 
+            def validation_step(self, batch, batch_idx):
+                self.log("val/loss", self.training_step(batch, batch_idx))
+
             def configure_optimizers(self):
                 return torch.optim.Adam(self.parameters(), lr=1e-2)
 
@@ -305,6 +308,82 @@ def test_lightning_run_trains_apart_and_ends_averaged(tmp_path, method):
     assert stats["world_size"] == WORLD
     assert stats["bytes_per_sync"] == 5 * 4  # Linear(4, 1): 5 float32
     assert stats["bytes_per_step"] == pytest.approx(3 * 5 * 4 / 7)
+
+
+def _worker_checkpoints(rank, port, out_dir, sync_every):
+    """Two epochs of 4 steps, with a checkpoint at the end of each (Lightning's own)."""
+    import lightning as L
+    from lightning.pytorch.callbacks import Callback, ModelCheckpoint
+    from loguru import logger
+    from torch.utils.data import DataLoader, TensorDataset
+
+    from sleap_nn.training.outer_sync import make_outer_sync_strategy
+
+    os.environ.update(
+        MASTER_ADDR="127.0.0.1",
+        MASTER_PORT=str(port),
+        WORLD_SIZE=str(WORLD),
+        RANK=str(rank),
+        LOCAL_RANK=str(rank),
+        NODE_RANK="0",
+    )
+
+    class Record(Callback):
+        def __init__(self):
+            self.epochs = []
+
+        def on_validation_end(self, trainer, pl_module):
+            if not trainer.sanity_checking:
+                self.epochs.append(_flat_params(pl_module).clone())
+
+    record, messages = Record(), []
+    logger.add(lambda m: messages.append(m.record["message"]), level="WARNING")
+    data = DataLoader(TensorDataset(torch.randn(16, 4) * (rank + 1)), batch_size=4)
+    trainer = L.Trainer(
+        accelerator="cpu",
+        devices=WORLD,
+        strategy=make_outer_sync_strategy(),
+        max_epochs=2,
+        callbacks=[
+            OuterSyncCallback("local_sgd", sync_every=sync_every),
+            record,
+            ModelCheckpoint(dirpath=out_dir, filename="{epoch}", save_top_k=-1),
+        ],
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        use_distributed_sampler=False,
+    )
+    trainer.fit(_TinyModule.make(), data, data)
+    torch.save(
+        {
+            "epochs": record.epochs,
+            "warned": [m for m in messages if "epochs end between syncs" in m],
+        },
+        f"{out_dir}/rank{rank}.pt",
+    )
+
+
+@pytest.mark.parametrize("sync_every, on_a_sync", [(2, True), (3, False)])
+def test_checkpoints_hold_the_average_only_when_epochs_end_on_a_sync(
+    tmp_path, sync_every, on_a_sync
+):
+    """4 steps per epoch: a sync every 2 lands on the epoch's end, every 3 does not.
+    Then the checkpoint holds rank 0's own weights, and the run warned about it."""
+    r0, r1 = _run(_worker_checkpoints, tmp_path, sync_every)
+
+    def saved(epoch):
+        state = torch.load(tmp_path / f"epoch={epoch}.ckpt")["state_dict"]
+        return torch.cat([v.reshape(-1) for v in state.values()])
+
+    assert torch.allclose(saved(0), r0["epochs"][0])
+    assert torch.allclose(saved(0), r1["epochs"][0]) == on_a_sync
+    # The last epoch always ends on a sync.
+    assert torch.allclose(saved(1), r0["epochs"][1])
+    assert torch.allclose(saved(1), r1["epochs"][1])
+    assert bool(r0["warned"]) == (not on_a_sync)
+    if not on_a_sync:
+        assert "a multiple of 6 " in r0["warned"][0]  # 3 steps x 2 processes
 
 
 # --- config ------------------------------------------------------------------------------------

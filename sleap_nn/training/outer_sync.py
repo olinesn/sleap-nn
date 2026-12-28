@@ -78,10 +78,12 @@ class OuterSyncCallback(Callback):
     ``train_steps_per_epoch / world_size``), or the averaging collectives would wait
     on each other forever.
 
-    The last step of the last epoch always syncs, so the final checkpoint holds the
-    averaged model. A run stopped earlier (early stopping) syncs in ``on_train_end``
-    and saves ``outer_synced.ckpt`` in the run folder: its other checkpoints hold
-    global rank 0's own weights.
+    Checkpoints are written at the end of an epoch by global rank 0, so they hold the
+    averaged model only when a sync falls there: when ``sync_every`` divides each
+    worker's steps per epoch. Otherwise they hold rank 0's own weights, and the run
+    starts with a warning. The last step of the last epoch always syncs. A run stopped
+    between syncs (early stopping) syncs in ``on_train_end`` and saves
+    ``outer_synced.ckpt`` in the run folder.
 
     Rank 0 writes ``outer_sync_stats.json`` to the run folder: the number of syncs,
     bytes averaged per sync and per step, seconds spent syncing, and per sync the
@@ -199,6 +201,23 @@ class OuterSyncCallback(Callback):
             f"outer_sync: {self.method}, {self._world} workers, every "
             f"{self.sync_every} steps, {self.stats['bytes_per_sync'] / 1e6:.1f} MB "
             f"per sync over {self.backend}"
+        )
+        self._warn_if_epochs_end_between_syncs(trainer)
+
+    def _warn_if_epochs_end_between_syncs(self, trainer):
+        """Warn when the epochs' checkpoints will hold one worker's own weights."""
+        steps = trainer.num_training_batches
+        if steps == float("inf") or steps % self.sync_every == 0:
+            return
+        if trainer.max_epochs == 1:
+            return  # the only epoch ends with the last step, which syncs
+        logger.warning(
+            f"outer_sync: each worker takes {steps} steps per epoch, which sync_every="
+            f"{self.sync_every} does not divide, so epochs end between syncs. best.ckpt "
+            "(and last.ckpt before the last epoch) will hold global rank 0's own "
+            "weights, not the workers' average. To save the average every epoch, make "
+            f"train_steps_per_epoch a multiple of {self.sync_every * self._world} "
+            f"(sync_every x {self._world} processes)."
         )
 
     def attach(self, params: List[torch.Tensor], buffers: List[torch.Tensor]):
