@@ -201,7 +201,7 @@ def test_run_training_passes_trainer_devices(clean_env):
     from sleap_nn.train import ModelTrainer, run_training
 
     seen = []
-    clean_env.setattr(sleap_nn, "_use_training_rank", seen.append)
+    clean_env.setattr(sleap_nn, "_use_training_rank", lambda *args: seen.append(args))
 
     def stop(*args, **kwargs):
         raise RuntimeError("stop before training")
@@ -209,17 +209,17 @@ def test_run_training_passes_trainer_devices(clean_env):
     clean_env.setattr(ModelTrainer, "get_model_trainer_from_config", stop)
     with pytest.raises(RuntimeError, match="stop before training"):
         run_training(OmegaConf.create({"trainer_config": {"trainer_devices": 1}}))
-    assert seen == [1]
+    assert seen == [(1, 1)]  # one device, on one node (the default)
 
 
 def test_model_trainer_train_passes_trainer_devices(clean_env):
     from sleap_nn.training.model_trainer import ModelTrainer
 
     seen = []
-    clean_env.setattr(sleap_nn, "_use_training_rank", seen.append)
+    clean_env.setattr(sleap_nn, "_use_training_rank", lambda *args: seen.append(args))
     fake = SimpleNamespace(
         _train=lambda dry_run: "trained",
         config=OmegaConf.create({"trainer_config": {"trainer_devices": 1}}),
     )
     assert ModelTrainer.train(fake) == "trained"
-    assert seen == [1]
+    assert seen == [(1, 1)]  # one device, on one node (the default)

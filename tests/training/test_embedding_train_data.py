@@ -192,7 +192,7 @@ def test_prediction_superseded_by_a_user_instance_is_not_trained_on(
     # The config trains on one device, which makes a process the main one
     # (`sleap_nn._use_training_rank`); keep the patched rank instead.
     monkeypatch.setattr(
-        "sleap_nn._use_training_rank", lambda trainer_devices=None: None
+        "sleap_nn._use_training_rank", lambda trainer_devices=None, num_nodes=1: None
     )
     # Under DDP, rank 0 creates the run directory; this process stands in for a
     # worker, so create it here.
