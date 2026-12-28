@@ -258,17 +258,15 @@ def test_training_passes_the_number_of_nodes(clean_env):
     assert seen == [(1, 2), (1, 2)]
 
 
-def test_train_command_passes_the_number_of_nodes(clean_env, sample_config, tmp_path):
+def test_train_command_passes_the_number_of_nodes(clean_env, config, tmp_path):
     """`sleap-nn train` passes the config's devices and nodes on once it has read it."""
     from click.testing import CliRunner
 
     from sleap_nn.cli import cli
 
-    OmegaConf.update(sample_config, "trainer_config.trainer_devices", 1)
-    OmegaConf.update(
-        sample_config, "trainer_config.trainer_num_nodes", 2, force_add=True
-    )
-    OmegaConf.save(sample_config, (tmp_path / "two_nodes.yaml").as_posix())
+    OmegaConf.update(config, "trainer_config.trainer_devices", 1)
+    OmegaConf.update(config, "trainer_config.trainer_num_nodes", 2, force_add=True)
+    OmegaConf.save(config, (tmp_path / "two_nodes.yaml").as_posix())
     seen = []
     clean_env.setattr(sleap_nn, "_use_training_rank", lambda *args: seen.append(args))
     clean_env.setattr("sleap_nn.train.run_training", lambda *args, **kwargs: None)
