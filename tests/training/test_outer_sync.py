@@ -8,11 +8,13 @@ holds afterwards against the same arithmetic done by hand.
 import json
 import os
 import socket
+from types import SimpleNamespace
 
 import pytest
 import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
+from omegaconf import OmegaConf
 from torch import nn
 
 from sleap_nn.config.trainer_config import OuterSyncConfig, TrainerConfig
@@ -330,3 +332,63 @@ def test_callback_rejects_unknown_method():
     """The callback refuses a method it does not know."""
     with pytest.raises(ValueError):
         OuterSyncCallback("fedavg", sync_every=10)
+
+
+def test_model_trainer_sets_up_an_outer_sync_run_over_two_nodes(
+    config, tmp_path, minimal_instance, monkeypatch
+):
+    """The config's settings reach the callback, Lightning gets DDP and the nodes, and
+    the data is split over every process of the run (2 nodes x 1 device)."""
+    import sleap_io as sio
+    from lightning.pytorch.strategies import DDPStrategy
+
+    from sleap_nn.training import model_trainer
+
+    cfg = config.copy()
+    cfg.trainer_config.ckpt_dir = tmp_path.as_posix()
+    cfg.trainer_config.run_name = "outer"
+    cfg.trainer_config.trainer_devices = 1
+    OmegaConf.update(cfg, "trainer_config.trainer_num_nodes", 2, force_add=True)
+    OmegaConf.update(
+        cfg,
+        "trainer_config.outer_sync",
+        {"method": "diloco", "sync_every": 7, "outer_lr": 0.6, "outer_momentum": 0.4},
+        force_add=True,
+    )
+    labels = sio.load_slp(minimal_instance)
+    trainer = model_trainer.ModelTrainer.get_model_trainer_from_config(
+        cfg, train_labels=[labels], val_labels=[labels]
+    )
+
+    seen = {}
+
+    class FakeTrainer:
+        num_devices, num_nodes, world_size, global_rank = 1, 2, 2, 0
+        strategy = SimpleNamespace(barrier=lambda: None, root_device="cpu")
+
+        def __init__(self, **kwargs):
+            seen["trainer"] = kwargs
+
+    class Stop(Exception):
+        pass
+
+    def loaders(**kwargs):
+        seen["loaders"] = kwargs
+        raise Stop
+
+    monkeypatch.setattr(model_trainer.L, "Trainer", FakeTrainer)
+    monkeypatch.setattr(model_trainer, "get_train_val_dataloaders", loaders)
+    with pytest.raises(Stop):
+        trainer.train()
+
+    assert seen["trainer"]["num_nodes"] == 2
+    strategy = seen["trainer"]["strategy"]
+    assert isinstance(strategy, DDPStrategy)
+    assert strategy._ddp_kwargs["broadcast_buffers"] is False
+    (sync,) = [
+        c for c in seen["trainer"]["callbacks"] if isinstance(c, OuterSyncCallback)
+    ]
+    assert (sync.method, sync.sync_every) == ("diloco", 7)
+    assert (sync.outer_lr, sync.outer_momentum) == (0.6, 0.4)
+    assert sync.run_dir == (tmp_path / "outer").as_posix()
+    assert seen["loaders"]["trainer_devices"] == 2

@@ -223,3 +223,59 @@ def test_model_trainer_train_passes_trainer_devices(clean_env):
     )
     assert ModelTrainer.train(fake) == "trained"
     assert seen == [(1, 1)]  # one device, on one node (the default)
+
+
+def test_one_device_on_each_of_two_nodes_is_a_worker():
+    """One device per node is not a run of its own when the run spans several nodes."""
+    out = _run_fresh(
+        ONE_DEVICE_SCRIPT.format(devices=1).replace("rank(1)", "rank(1, 2)"),
+        {"SLURM_PROCID": "1", "SLURM_LOCALID": "0"},
+    )
+    assert "ranks 1 1 1 1" in out
+    assert "train-info" not in out
+
+
+TWO_NODES = {"trainer_config": {"trainer_devices": 1, "trainer_num_nodes": 2}}
+
+
+def test_training_passes_the_number_of_nodes(clean_env):
+    """`run_training` and `ModelTrainer.train` pass `trainer_num_nodes` on."""
+    from sleap_nn.train import ModelTrainer, run_training
+
+    seen = []
+    clean_env.setattr(sleap_nn, "_use_training_rank", lambda *args: seen.append(args))
+
+    def stop(*args, **kwargs):
+        raise RuntimeError("stop before training")
+
+    clean_env.setattr(ModelTrainer, "get_model_trainer_from_config", stop)
+    with pytest.raises(RuntimeError, match="stop before training"):
+        run_training(OmegaConf.create(TWO_NODES))
+    fake = SimpleNamespace(
+        _train=lambda dry_run: "trained", config=OmegaConf.create(TWO_NODES)
+    )
+    assert ModelTrainer.train(fake) == "trained"
+    assert seen == [(1, 2), (1, 2)]
+
+
+def test_train_command_passes_the_number_of_nodes(clean_env, sample_config, tmp_path):
+    """`sleap-nn train` passes the config's devices and nodes on once it has read it."""
+    from click.testing import CliRunner
+
+    from sleap_nn.cli import cli
+
+    OmegaConf.update(sample_config, "trainer_config.trainer_devices", 1)
+    OmegaConf.update(
+        sample_config, "trainer_config.trainer_num_nodes", 2, force_add=True
+    )
+    OmegaConf.save(sample_config, (tmp_path / "two_nodes.yaml").as_posix())
+    seen = []
+    clean_env.setattr(sleap_nn, "_use_training_rank", lambda *args: seen.append(args))
+    clean_env.setattr("sleap_nn.train.run_training", lambda *args, **kwargs: None)
+    result = CliRunner().invoke(
+        cli,
+        ["train", "--config-dir", tmp_path.as_posix(), "--config-name", "two_nodes"],
+    )
+    assert result.exit_code == 0, result.output
+    # First before the config is read (no arguments), then with the config's values.
+    assert seen == [(), (1, 2)]

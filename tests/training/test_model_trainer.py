@@ -1965,6 +1965,24 @@ def test_multi_gpu_disk_cache_requires_run_name(config, tmp_path, minimal_instan
         assert "2 device(s)" in error_msg
 
 
+def test_multi_node_disk_cache_requires_run_name(config, tmp_path, minimal_instance):
+    """One device on each of two nodes: every process would make its own timestamp."""
+    cfg = config.copy()
+    OmegaConf.update(cfg, "trainer_config.ckpt_dir", f"{tmp_path}")
+    OmegaConf.update(cfg, "trainer_config.run_name", None)
+    OmegaConf.update(
+        cfg, "data_config.data_pipeline_fw", "torch_dataset_cache_img_disk"
+    )
+    OmegaConf.update(cfg, "trainer_config.trainer_devices", 1)
+    OmegaConf.update(cfg, "trainer_config.trainer_num_nodes", 2, force_add=True)
+
+    labels = sio.load_slp(minimal_instance)
+    with pytest.raises(ValueError, match=r"Detected 2 device\(s\)"):
+        ModelTrainer.get_model_trainer_from_config(
+            cfg, train_labels=[labels], val_labels=[labels]
+        )
+
+
 def test_multi_gpu_disk_cache_with_explicit_run_name_succeeds(
     config, tmp_path, minimal_instance
 ):
@@ -2436,6 +2454,23 @@ class TestEmbeddingMemoryFallback:
         """Non-embedding + insufficient RAM keeps the existing disk-cache fallback."""
         mt, _, _ = self._run("centroid")
         assert mt.config.data_config.data_pipeline_fw == "torch_dataset_cache_img_disk"
+
+    def test_low_memory_fallback_on_two_nodes_requires_run_name(self):
+        """The fallback counts the devices of every node, not of this one."""
+        from unittest.mock import MagicMock, patch
+
+        cfg = self._cfg()
+        mt = ModelTrainer(config=cfg)
+        mt._initial_config = cfg.copy()
+        mt._initial_config.trainer_config.run_name = None  # so it was generated
+        mt.model_type = "centroid"
+        mt.train_labels = mt.val_labels = []
+        mt.trainer = MagicMock(num_devices=1, num_nodes=2, world_size=2, global_rank=0)
+        with patch(
+            "sleap_nn.training.model_trainer.check_cache_memory", return_value=False
+        ):
+            with pytest.raises(ValueError, match=r"Detected 2 device\(s\)"):
+                mt._setup_datasets()
 
 
 # ─────────────────────────────────────────────────────────────────────────
