@@ -1224,6 +1224,11 @@ class CenteredVolumeHeadConfig:
             *Default*: ``1.5``.
         weight_decay: (float) AdamW weight decay. *Default*: ``1e-4``.
         grad_clip_norm: (float) Gradient norm clipping. *Default*: ``1.0``.
+        accumulate_grad_batches: (int) Batches whose gradients are summed into one optimizer
+            step: ``train_data_loader.batch_size`` 4 with 2 trains as batch 8 does on one GPU
+            (the 3D UNet's GroupNorm has no batch statistics), for a cube too large for batch
+            8 in the GPU's memory. Steps per epoch and the learning-rate schedule still count
+            optimizer steps, so the run takes this many times the batches. *Default*: ``1``.
         image_decode: (str) ``"full"``: frames decoded at full resolution and cropped,
             resized and padded by sleap-nn's top-down code, as ``sleap-nn predict``
             feeds the 2D model. ``"reduced"``: JPEG frames decoded at the 2D model's input
@@ -1245,6 +1250,7 @@ class CenteredVolumeHeadConfig:
     ce_sigma_voxels: float = field(default=1.5, validator=validators.gt(0))
     weight_decay: float = field(default=1e-4, validator=validators.ge(0))
     grad_clip_norm: Optional[float] = 1.0
+    accumulate_grad_batches: int = field(default=1, validator=validators.ge(1))
     image_decode: str = field(
         default="full", validator=validators.in_(("full", "reduced"))
     )
@@ -2013,7 +2019,8 @@ class UNet3DConfig:
         filters_rate: (float) Filter growth per block. *Default*: ``2.0``.
         max_stride: (int) A power of 2; the network has ``log2(max_stride)`` down blocks.
             The cube's ``n_voxels`` must be divisible by it. *Default*: ``8``.
-        norm: (str) ``group`` (GroupNorm, ``min(8, c)`` groups), ``instance`` or
+        norm: (str) ``group`` (GroupNorm, the largest count of at most 8 groups
+            that divides the channels), ``instance`` or
             ``none``. *Default*: ``"group"``.
         convs_per_block: (int) Convolutions per block. *Default*: ``2``.
         output_stride: (int) Set from the head (1). *Default*: ``1``.
