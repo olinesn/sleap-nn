@@ -226,6 +226,13 @@ trainer_config:
   trainer_num_nodes: 1          # Machines; trainer_devices processes on each
 ```
 
+!!! warning "Several machines and images cached on disk"
+    With `trainer_num_nodes` above 1, images cached on disk must be on storage that
+    every machine sees. Only the first process of the run writes them, to
+    `cache_img_path` or, without one, the run folder, so a machine with only its own
+    disk finds none. Caching in memory falls back to disk when memory is short, so set
+    `ckpt_dir` or `cache_img_path` on shared storage for those runs too.
+
 ### Workers that sync rarely (local SGD, DiLoCo)
 
 An ordinary multi-GPU run all-reduces every gradient on every step, so its GPUs
