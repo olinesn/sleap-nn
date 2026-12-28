@@ -242,8 +242,13 @@ trainer_config:
     method: diloco          # local_sgd: take the average; diloco: outer Nesterov step
     sync_every: 250         # optimizer steps between syncs
     outer_lr: 0.7           # diloco only
-    outer_momentum: 0.9     # diloco only
+    outer_momentum: 0.5     # diloco only
 ```
+
+`outer_momentum` defaults to 0.5, not the 0.9 published for language models. On a
+centered-instance UNet with 2 workers and `sync_every: 250`, 0.9 and 0.8 did not
+train (the loss blew up in the first epoch), and 0.5 trained about as well as
+`local_sgd`.
 
 As in any multi-GPU run, `train_steps_per_epoch` is split among the processes.
 The last step always syncs, so the final checkpoint holds the averaged model;

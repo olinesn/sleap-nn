@@ -344,7 +344,9 @@ class OuterSyncConfig:
         sync_every: (int) Optimizer steps each worker takes between syncs (H).
             *Default*: `250`.
         outer_lr: (float) DiLoCo's outer learning rate. *Default*: `0.7`.
-        outer_momentum: (float) DiLoCo's outer momentum. *Default*: `0.9`.
+        outer_momentum: (float) DiLoCo's outer momentum. *Default*: `0.5`, not the 0.9
+            published for language models: with 0.9 and 0.8 a centered-instance UNet did not
+            train (its loss blew up in the first epoch), with 0.5 it did.
         nesterov: (bool) Nesterov momentum for DiLoCo's outer step. *Default*: `True`.
         backend: (str) ``torch.distributed`` backend of the averaging group. The
             default ``"gloo"`` averages CPU copies, so it also works between GPUs
@@ -357,7 +359,7 @@ class OuterSyncConfig:
     )
     sync_every: int = field(default=250, validator=validators.ge(1))
     outer_lr: float = field(default=0.7, validator=validators.gt(0))
-    outer_momentum: float = field(default=0.9, validator=validators.ge(0))
+    outer_momentum: float = field(default=0.5, validator=validators.ge(0))
     nesterov: bool = True
     backend: str = "gloo"
 

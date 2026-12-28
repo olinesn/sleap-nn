@@ -317,6 +317,12 @@ def test_outer_sync_config_defaults_off():
     assert cfg.trainer_num_nodes == 1
 
 
+def test_diloco_outer_momentum_defaults_to_one_that_trains():
+    """0.5 in the config and the callback: DiLoCo's published 0.9 did not train."""
+    assert OuterSyncConfig(method="diloco").outer_momentum == 0.5
+    assert OuterSyncCallback("diloco", sync_every=10).outer_momentum == 0.5
+
+
 def test_outer_sync_config_validates():
     """Unknown methods, H < 1 and zero nodes are refused."""
     assert OuterSyncConfig(method="diloco", sync_every=50).sync_every == 50

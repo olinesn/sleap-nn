@@ -96,7 +96,7 @@ class OuterSyncCallback(Callback):
         method: str,
         sync_every: int,
         outer_lr: float = 0.7,
-        outer_momentum: float = 0.9,
+        outer_momentum: float = 0.5,
         nesterov: bool = True,
         backend: str = "gloo",
         run_dir: Optional[str] = None,
